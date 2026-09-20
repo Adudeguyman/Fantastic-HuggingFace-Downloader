@@ -783,6 +783,52 @@ _cl._clean_sidecar(H.QueueItem(
     mode=H.MODE_FILE, dest="/nonexistent/path/xyz", label="a.bin", files=[("a.bin", 1)]))
 _cl.close()
 
+# ---- the file listing must not depend on the queue being idle -------------
+# Fetching the listing is an HTTP call on its own thread, but it used to be
+# skipped whenever a download was running, so "Choose files" was unusable for
+# the whole time the queue was busy. A failed lookup also left its key set,
+# which made every later attempt return early - permanently.
+import tempfile as _tfA
+from unittest.mock import patch as _patchA
+
+_ql = H.MainWindow("hf-does-not-exist")
+_ql.lookup_debounce.stop()
+_ql.dest_combo.setCurrentText(_tfA.mkdtemp())
+
+_fired = []
+
+
+class _FakeInfoWorker(H.RepoInfoWorker):
+    def start(self):
+        _fired.append(self.key)
+        self.done.emit([("vae/v.safetensors", 5)], "", self.key)
+
+
+# pretend something is downloading
+_ql.current_item = H.QueueItem(
+    target=H.parse_hf_url("https://huggingface.co/A/First/blob/main/a.bin"),
+    mode=H.MODE_FILE, dest="/tmp", label="a.bin")
+
+with _patchA.object(H, "RepoInfoWorker", _FakeInfoWorker):
+    _ql.url_edit.setText("https://huggingface.co/B/Second")
+    _ql.lookup_debounce.stop()
+    _ql._refresh()
+    _ql._do_info_lookup()
+assert _fired, "the listing was not fetched while a download was running"
+check("listing arrives mid-download", [f[0] for f in _ql.all_files], ["vae/v.safetensors"])
+
+# a failed lookup must be retryable, not sticky
+_ql.all_files = None
+_ql.info_key = H.lookup_key(_ql.target)
+_ql._info_ready(None, "ConnectError: boom", _ql.info_key)
+check("a failed lookup clears its key", _ql.info_key, None)
+_fired.clear()
+with _patchA.object(H, "RepoInfoWorker", _FakeInfoWorker):
+    _ql._do_info_lookup()
+assert _fired, "a failed lookup blocked every later attempt"
+_ql.current_item = None
+_ql.close()
+
 # ---- metadata lookup lifecycle ------------------------------------------
 a = H.parse_hf_url("https://huggingface.co/o/r/blob/main/a.bin")
 b = H.parse_hf_url("https://huggingface.co/o/r/blob/main/b.bin")

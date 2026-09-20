@@ -2069,12 +2069,16 @@ class MainWindow(QWidget):
         if not self.target:
             return False
         if not self.all_files:
+            self.info_key = None            # force a fresh attempt
+            self.lookup_debounce.stop()
+            self._do_info_lookup()
             QMessageBox.information(
                 self,
-                "Still fetching the file list",
-                "The list of files in this repo has not arrived yet.\n\n"
-                "Give it a moment and try again. If it never arrives, the log "
-                "pane will say why.",
+                "Fetching the file list",
+                "The list of files in this repo has not arrived yet, so I have "
+                "just asked for it again.\n\n"
+                "Give it a moment and press Choose files once more. If it never "
+                "arrives, the log pane will say why.",
             )
             return False
         # Everything ticked by default: the workflow is unchecking what you do
@@ -2141,8 +2145,10 @@ class MainWindow(QWidget):
             self.go_btn.setEnabled(False)
             return
 
-        if not running:
-            self._start_info_lookup()
+        # Not gated on whether a download is running: this is an HTTP call on
+        # its own thread, and refusing to fetch the listing mid-download left
+        # "Choose files" permanently unusable while the queue was busy.
+        self._start_info_lookup()
 
     def _update_resolved(self, dest: str) -> None:
         """
@@ -2226,6 +2232,9 @@ class MainWindow(QWidget):
             self.all_files = None
             self.files = None
             self.total_bytes = None
+            # clear the key so the next attempt actually retries rather than
+            # matching this failed one and returning early forever
+            self.info_key = None
         else:
             self.all_files = files
             if not files:
